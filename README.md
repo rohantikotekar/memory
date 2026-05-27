@@ -1,6 +1,6 @@
 # TLB-Profiler: A Micro-Benchmarking Suite to Isolate and Measure L1-TLB and L2 Unified Cache Miss Latencies
 
-A modern computer architecture and hardware telemetry investigation profiling the behavioral performance parameters of Translation Lookaside Buffers (TLB), memory address translations, page sizing boundaries, and cache-aware hierarchical patterns using standard profiling tools.
+A hands-on computer architecture profiling project that measures how Translation Lookaside Buffers (TLBs), page sizes, and cache hierarchies interact — and where they break down — using low-level C benchmarks and Linux hardware counters.
 
 ---
 
@@ -19,27 +19,29 @@ A modern computer architecture and hardware telemetry investigation profiling th
 
 ## 💡 The Problem: The Translation & Capacity Bottleneck
 
-When running highly random pointer-chasing routines or massive matrix data transformations (such as neural network backpropagation or deep database scans), physical on-chip computation engines face structural limitations inside the translation pipelines. Memory management sub-systems must translate every requested **Virtual Address** to its underlying **Physical Address** before querying standard caches like L1, L2, or L3.
+Before a CPU can read or write anything in memory, it has to translate a virtual address into a physical one. The TLB is the small, fast cache that handles these translations — but it has strict size limits, and once you exceed them, performance falls off a cliff.
 
-Naive linear algorithms face substantial processing barriers when working set dimensions mismatch system architecture thresholds.
+This becomes a real issue in workloads like neural network backpropagation or large database scans, where access patterns are random and working sets are large. Two things tend to go wrong:
 
-### Key Memory Performance Barriers
+### Key Performance Barriers
 
-| Bottleneck | Root Cause |
+| Bottleneck | What Actually Happens |
 |---|---|
-| **L1 Data Cache vs. TLB Boundaries** | Address translations happen synchronously alongside the L1 cache pass; high pointer randomization breaks address locality, forcing the hardware into systematic page walk sequences |
-| **Set-Associative Conflict Stalls** | Data elements aligned to multi-kilobyte page intervals (e.g., 4096 bytes) index into identical, narrow associative buckets within CPU cache lines, spawning destructive performance degradations |
-| **Page-Level Exhaustion** | Working sets exceeding default 4KB page constraints underutilize underlying microarchitectural translation buffers, scaling execution latency exponentially |
+| **L1 Cache vs. TLB Boundaries** | Modern caches are physically tagged, so every load needs an address translation first. Random pointer chasing destroys locality and triggers expensive hardware page walks |
+| **Set-Associative Conflict Misses** | If your struct size is exactly 4096 bytes, every element maps to the same cache sets — they evict each other constantly, even if the total data fits in cache |
+| **Page-Level Exhaustion** | Once your working set grows past what the L1 TLB covers (~256KB for 4KB pages), each new page access misses the TLB and stalls until a page walk completes |
 
 ---
 
 ## 🛠️ The Mechanism: Core Topology & Specifications
 
-This suite profiles execution telemetry metrics mapped specifically to the multi-layer configuration layout below:
+The benchmarks are designed around the specific cache and TLB layout of the test machine:
 
-- **L1 Data TLB:** 64 distinct cache entries for 4KB page sizes arranged in a 4-way set-associative pipeline topology (covering 256KB of address space).
-- **L2 Unified TLB:** 1536 distinct translation slots configured as a 12-way structure (covering 6MB of total virtual address boundary space).
-- **Huge Pages Subsystem:** Specialized memory mapping lines supporting 2MB page sizes across 32 structural slots (64MB space) and 1GB pages across 4 distinct records.
+- **L1 Data TLB:** 64 entries, 4KB pages, 4-way set-associative — covers 256KB of address space.
+- **L2 Unified TLB:** 1536 entries, 12-way set-associative — covers up to 6MB.
+- **Huge Pages:** 2MB pages across 32 slots (64MB total), and 1GB pages across 4 slots — useful for bypassing 4KB TLB pressure entirely.
+
+Knowing these numbers is what lets you design benchmarks that deliberately cross each boundary and measure the penalty at each level.
 
 ---
 
@@ -47,43 +49,45 @@ This suite profiles execution telemetry metrics mapped specifically to the multi
 
 ### Experiment 1: Isolating L1-TLB Latency via Custom Sizing Configurations
 
-To compute precise L1-TLB miss metrics, a custom pointer-chasing micro-benchmark isolates clean L2 cache lines by scaling size parameters from a single 1-page array baseline to a multi-page associative boundary layout:
+The first experiment uses a pointer-chasing loop (which is hard to prefetch or optimize away) and sweeps the working set size from one page up to 512 pages. The idea is to start well within the L1 TLB and then blow past it:
 
-| Metric | Base L1 Hit — `size = 4096B` | Over-capacity L1 Miss — `size = 2,097,152B` | Computed Penalty |
+| Metric | L1 Hit — `size = 4096B` | L1 Miss — `size = 2,097,152B` | Difference |
 |---|---|---|---|
 | **Total Memory Size** | 4 KB (1 page) | 2 MB (512 pages) | — |
-| **Instruction Count (IC)** | 537,107,177 | 544,349,387 | +1.34% instruction variation |
-| **Cycles per Instruction (CPI)** | 1.00 | 19.93 | ~19.9× execution degradation |
-| **L1 D-Cache Miss Rate** | 0.00% | 97.78% | Severe conflict misses generated |
-| **Average Load Latency** | 4.00 cycles | 80.84 cycles | +76.84 cycles added penalty |
+| **Instruction Count** | 537,107,177 | 544,349,387 | +1.34% |
+| **Cycles per Instruction (CPI)** | 1.00 | 19.93 | ~19.9× slower |
+| **L1 D-Cache Miss Rate** | 0.00% | 97.78% | Nearly every access misses |
+| **Average Load Latency** | 4.00 cycles | 80.84 cycles | +76.84 cycles per load |
 
-> ⚠️ **Insight:** While 512 total pages mathematically correspond to cache capabilities, naive 4096-byte alignments force spatial intersections into uniform index channels, triggering catastrophic L1 cache conflict misses alongside TLB misses.
+> ⚠️ **Catch:** The 19.9× slowdown isn't purely TLB misses — it's also cache conflict misses. Because each node is exactly 4096 bytes, all 512 of them map to the same cache sets and thrash each other. The next experiment separates the two effects.
 
 ---
 
 ### Experiment 2: Eliminating Cache Conflict Misses via Memory Expansion Alignment
 
-To isolate pure TLB latency without cache conflict skew, the struct layout size was increased by exactly one cache line to **4160 bytes**. This safely scatters pointer tracking across all set arrays, resolving data layout constraints:
+To get a clean TLB miss measurement, the struct size is padded from 4096 to **4160 bytes** (one extra cache line). This breaks the alignment that caused every node to collide in the same cache sets, so the only remaining penalty is from actual TLB misses:
 
-| Metric | Aligned Baseline — `size = 4160B` | Spread Multi-Page Test — `size = 2,129,920B` | Net L1-TLB Miss Latency Differential |
+| Metric | Aligned Baseline — `size = 4160B` | Multi-Page Test — `size = 2,129,920B` | Net TLB Miss Penalty |
 |---|---|---|---|
-| **Struct Entry Dimension** | 4160 bytes | 4160 bytes | Padding applied successfully |
-| **Cycles per Instruction (CPI)** | 1.00 | 3.24 | Optimized structural flow achieved |
-| **L1 D-Cache Miss Rate** | 0.00% | 0.09% | Cache conflicts completely resolved |
-| **Average Load Latency** | 4.00 cycles | 13.04 cycles | ~9.04 cycles net L1-TLB miss penalty |
+| **Struct Size** | 4160 bytes | 4160 bytes | Padding applied |
+| **Cycles per Instruction (CPI)** | 1.00 | 3.24 | 3.24× slower |
+| **L1 D-Cache Miss Rate** | 0.00% | 0.09% | Conflict misses gone |
+| **Average Load Latency** | 4.00 cycles | 13.04 cycles | **~9 cycles per TLB miss** |
+
+With conflict misses out of the picture, the isolated L1-TLB miss penalty comes out to roughly **9 cycles per access** — a clean, reproducible measurement.
 
 ---
 
 ## 📂 Architecture & Directory Structure
 
 ```
-├── build/                 # Artifact compiled outputs and dynamic tracking layers (.so)
-├── TLB.cpp                # Core template pointer-chasing logic incorporating madvise constraints
-├── function_map.hpp       # Dynamically handles execution linkages to benchmarking engines
-├── perfstats.c            # Native Linux hardware counter performance collection interface
-├── fiddle.cpp             # Command execution driver coordinating matrix/array memory bounds
-├── Makefile               # Rules optimizing automated targets and dependency compilation
-└── assignment.ipynb       # Jupyter interactive analysis profiling telemetry data
+├── build/                 # Compiled outputs and shared libraries (.so)
+├── TLB.cpp                # Pointer-chasing benchmark with madvise hints
+├── function_map.hpp       # Links benchmark functions to the execution driver
+├── perfstats.c            # Reads Linux hardware performance counters
+├── fiddle.cpp             # CLI driver — sets working set sizes and runs benchmarks
+├── Makefile               # Build rules with OpenMP and optimization flags
+└── assignment.ipynb       # Notebook for analyzing and plotting the CSV outputs
 ```
 
 ---
@@ -92,7 +96,7 @@ To isolate pure TLB latency without cache conflict skew, the struct layout size 
 
 ### 1. Initialize Compilation Environment
 
-Compile the benchmark drivers with standard optimization flags:
+Build the benchmark driver with full optimizations:
 
 ```bash
 make clean C_OPTS='-O4' fiddle.exe
@@ -100,30 +104,32 @@ make clean C_OPTS='-O4' fiddle.exe
 
 ### 2. Generate Dynamic Object Library
 
-Compile the core templated benchmark routines via the system runner framework to verify POSIX alignments:
+Compile the templated TLB benchmark into a shared library the driver can load:
 
 ```bash
 cs203 run 'cp TLB.cpp build; make build/TLB.so'
 ```
 
-### 3. Profiling L1 Cache & TLB Misalignments
+### 3. Run the Conflict-Heavy Baseline (4096-byte nodes)
 
-Run the initial test suite executing uniform 4096-byte nodes over single vs. scaled page layouts to examine structural conflict issues:
+This run uses 4096-byte structs and will show both TLB misses and cache conflict misses mixed together:
 
 ```bash
 cs203 run './fiddle.exe -l build/TLB.so -f TLB_4096 -size 4096 2097152 -a 134217728 -i 1 -o TLB1.csv'
 ```
 
-### 4. Resolution via Set Distribution Optimization
+### 4. Run the Padded Benchmark (4160-byte nodes)
 
-Execute the corrected 4160-byte padded structures to scatter data arrays across cache set lines, achieving true isolated L1-TLB tracking metrics:
+This run uses 4160-byte structs to eliminate conflict misses and isolate the pure TLB miss cost:
 
 ```bash
 cs203 run './fiddle.exe -l build/TLB.so -f TLB_4160 -size 4160 2129920 -a 134217728 -i 1 -o TLB2.csv'
 ```
 
+Compare `TLB1.csv` and `TLB2.csv` in the notebook to see the separation between conflict and TLB miss penalties.
+
 ---
 
 ## 📄 License
 
-This architecture research suite is open-source. See the repository description for extended framework acknowledgments.
+This project is open-source. See the repository for full license details.
