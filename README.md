@@ -1,4 +1,4 @@
-# TLB-Profiler: A Micro-Benchmarking Suite to Isolate and Measure L1-TLB and L2 Unified Cache Miss Latencies
+# MemTrace-NN: Profiling TLB and Cache Miss Penalties in Neural Network Memory Access Patterns
 
 A hands-on computer architecture profiling project that measures how Translation Lookaside Buffers (TLBs), page sizes, and cache hierarchies interact — and where they break down — using low-level C benchmarks and Linux hardware counters.
 
