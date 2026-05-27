@@ -7,6 +7,7 @@ A hands-on computer architecture profiling project that measures how Translation
 ## 📌 Table of Contents
 
 - [The Problem: The Translation & Capacity Bottleneck](#the-problem-the-translation--capacity-bottleneck)
+- [The Solution: Isolating Each Layer of the Hierarchy](#the-solution-isolating-each-layer-of-the-hierarchy)
 - [The Mechanism: Core Topology & Specifications](#the-mechanism-core-topology--specifications)
 - [Performance Diagnostic Analysis](#performance-diagnostic-analysis)
   - [Experiment 1: Isolating L1-TLB Latency via Custom Sizing Configurations](#experiment-1-isolating-l1-tlb-latency-via-custom-sizing-configurations)
@@ -30,6 +31,26 @@ This becomes a real issue in workloads like neural network backpropagation or la
 | **L1 Cache vs. TLB Boundaries** | Modern caches are physically tagged, so every load needs an address translation first. Random pointer chasing destroys locality and triggers expensive hardware page walks |
 | **Set-Associative Conflict Misses** | If your struct size is exactly 4096 bytes, every element maps to the same cache sets — they evict each other constantly, even if the total data fits in cache |
 | **Page-Level Exhaustion** | Once your working set grows past what the L1 TLB covers (~256KB for 4KB pages), each new page access misses the TLB and stalls until a page walk completes |
+
+---
+
+## 🛠️ The Solution: Isolating Each Layer of the Hierarchy
+
+The core challenge with measuring TLB performance is that cache conflict misses and TLB misses show up together in the same profiling numbers — and if you don't separate them, you can't tell which one is actually hurting you.
+
+This project solves that with a two-step benchmarking approach:
+
+### 1. Pointer-Chasing to Defeat Prefetchers
+
+All benchmarks use a pointer-chasing loop rather than a sequential scan. Hardware prefetchers are very good at predicting linear access patterns and hiding latency — using random pointer chasing forces every load to wait for the previous one to resolve, giving a true measure of memory latency rather than bandwidth.
+
+### 2. Working Set Sweeps to Cross TLB Boundaries
+
+Rather than picking one fixed array size, benchmarks sweep the working set from a single page (well within the L1 TLB) all the way up to 512 pages (well past it). This lets you pinpoint exactly where the L1 TLB fills up and the penalty kicks in, rather than just observing that it's slow at large sizes.
+
+### 3. Struct Padding to Separate Conflict Misses from TLB Misses
+
+The key insight: a 4096-byte struct size causes every array element to map to the same cache sets, creating conflict misses that look identical to TLB misses in the raw numbers. Padding the struct to 4160 bytes (one extra cache line) scatters elements across different cache sets, eliminating conflict misses entirely. Whatever latency remains after padding is purely the TLB miss penalty — clean and isolated.
 
 ---
 
